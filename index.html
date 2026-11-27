@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbit Atlas</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px system-ui, sans-serif;
+      color: #f4f0e7;
+      background: #090a0d;
+      --line: #555162;
+      --accent: #ffd08b;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+
+    #space {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: radial-gradient(ellipse at center, #221810, #090a0d 68%);
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #space:active { cursor: grabbing; }
+    canvas { display: block; }
+
+    header {
+      position: absolute;
+      top: 22px;
+      left: 24px;
+      pointer-events: none;
+    }
+
+    h1 { margin: 0; font-size: clamp(1.4rem, 4vw, 2.2rem); }
+    header p { margin: 4px 0 0; color: #c2bdc8; }
+
+    .panel {
+      background: #15141bea;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 10px 35px #0007;
+    }
+
+    #details {
+      position: absolute;
+      top: 26%;
+      left: 24px;
+      width: min(265px, calc(100% - 48px));
+    }
+
+    #details h2 { margin: 0; }
+    #details p { color: #d0c9d3; line-height: 1.45; }
+    #details dl { margin: 0; }
+    #details dt { color: #d0c9d3; font-size: .85rem; }
+    #details dd { margin: 3px 0 10px; }
+    #close { float: right; }
+
+    #toolbar {
+      position: absolute;
+      right: 24px;
+      top: 22px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    #toolbar label { display: grid; gap: 4px; font-size: .85rem; }
+    input[type="range"] { width: 112px; accent-color: var(--accent); }
+
+    button {
+      font: inherit;
+      padding: 6px 9px;
+      color: inherit;
+      background: #22212b;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:hover, button[aria-pressed="true"] { border-color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    #planets {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      width: max-content;
+      max-width: calc(100% - 24px);
+    }
+
+    #planets button { font-size: .85rem; background: #18171eea; }
+
+    .label {
+      position: absolute;
+      top: 0;
+      left: 0;
+      font-size: .75rem;
+      color: #ede7de;
+      text-shadow: 0 1px 5px #000, 0 1px 3px #000;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    #status {
+      position: absolute;
+      top: 48%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: min(380px, calc(100% - 32px));
+      text-align: center;
+    }
+
+    @media (max-width: 700px) {
+      header { top: 14px; left: 14px; }
+      header p { font-size: .85rem; }
+      #toolbar { top: 78px; left: 12px; right: auto; }
+      #details { top: auto; bottom: 92px; left: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="space" tabindex="0"
+       aria-label="Solar system. Use arrow keys to change the view."></div>
+
+  <header>
+    <h1>Orbit Atlas</h1>
+    <p>Drag to orbit · Scroll to zoom · Click a planet</p>
+  </header>
+
+  <div id="toolbar" class="panel" aria-label="View controls">
+    <label>
+      Speed <output id="speed-value" for="speed">1.0×</output>
+      <input id="speed" type="range" min="0.1" max="3" step="0.1" value="1">
+    </label>
+    <button id="pause" type="button">Pause</button>
+    <button id="reset" type="button">Overview</button>
+  </div>
+
+  <aside id="details" class="panel" aria-live="polite" hidden>
+    <button id="close" type="button" aria-label="Close planet details">×</button>
+    <h2 id="name"></h2>
+    <p id="description"></p>
+    <dl>
+      <dt>Mean distance from the Sun</dt>
+      <dd id="distance"></dd>
+      <dt>Orbital period</dt>
+      <dd id="period"></dd>
+    </dl>
+    <button id="follow" type="button" aria-pressed="false">Follow planet</button>
+  </aside>
+
+  <nav id="planets" aria-label="Choose a planet"></nav>
+  <p id="status" class="panel" role="status">Loading the solar system…</p>
+
+  <script type="module">
+    const $ = id => document.getElementById(id);
+
+    async function start() {
+      const T = await import(
+        "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js"
+      );
+
+      const space = $("space");
+      const scene = new T.Scene();
+      const camera = new T.PerspectiveCamera(42, 1, 0.05, 400);
+      const renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.domElement.setAttribute("aria-hidden", "true");
+      space.append(renderer.domElement);
+
+      scene.add(new T.AmbientLight(0xb3bdde, 0.9));
+      scene.add(new T.PointLight(0xffd39b, 42, 0, 1.35));
+
+      const TAU = 2 * Math.PI;
+      const sphere = new T.SphereGeometry(1, 64, 40);
+      const origin = new T.Vector3();
+      const projected = new T.Vector3();
+      const ray = new T.Raycaster();
+      const pointer = new T.Vector2();
+
+      // Name, orbit radius, display size, orbit speed, starting angle,
+      // palette, surface pattern, mean distance, orbital period, and fact.
+      const planets = [
+        ["Mercury", 2.1, .22, .54, .7, ["#504641","#8e8073","#c6b9a9"], "rock",
+          "57.9 million km", "88 Earth days", "A small rocky world covered in impact craters."],
+        ["Venus", 3.05, .30, .42, 2.5, ["#995c37","#c89964","#eed09a"], "cloud",
+          "108.2 million km", "225 Earth days", "A thick atmosphere makes Venus the hottest planet."],
+        ["Earth", 4.15, .36, .33, 4.3, ["#174c94","#477746","#aec18a"], "earth",
+          "149.6 million km", "365.25 Earth days", "Liquid oceans cover most of Earth's surface."],
+        ["Mars", 5.25, .27, .27, 5.8, ["#632b25","#ac5034","#e59a6b"], "rock",
+          "227.9 million km", "687 Earth days", "Rust-colored dust covers much of Mars. It is home to Olympus Mons."],
+        ["Jupiter", 7.3, .76, .19, 3.1, ["#6e4537","#ae8567","#edd1ae"], "band",
+          "778.6 million km", "11.9 Earth years", "The largest planet has striped clouds and the Great Red Spot."],
+        ["Saturn", 9.6, .64, .15, 1.7, ["#8a704f","#bf9e6a","#ecdaa4"], "band",
+          "1.43 billion km", "29.4 Earth years", "Countless ice particles make up most of Saturn's rings."],
+        ["Uranus", 11.8, .43, .12, 5.1, ["#3a737d","#73a9ae","#b5d6d2"], "cloud",
+          "2.87 billion km", "84 Earth years", "This ice giant rotates on its side."],
+        ["Neptune", 14.1, .42, .10, 0.2, ["#1c3263","#416aa8","#8ca9dd"], "band",
+          "4.50 billion km", "165 Earth years", "The farthest planet has the fastest winds measured on any planet."]
+      ];
+
+      function surface(palette, pattern) {
+        const canvas = document.createElement("canvas");
+        const w = canvas.width = 512;
+        const h = canvas.height = 256;
+        const ctx = canvas.getContext("2d");
+        const image = ctx.createImageData(w, h);
+        const colors = palette.map(hex => {
+          const value = Number.parseInt(hex.slice(1), 16);
+          return [value >> 16, (value >> 8) & 255, value & 255];
+        });
+
+        for (let y = 0; y < h; y++) {
+          const v = (y / (h - 1) - .5) * Math.PI;
+
+          for (let x = 0; x < w; x++) {
+            const u = x / w * TAU;
+            const noise = Math.sin(u * 3 + Math.sin(v * 5)) * Math.cos(v * 4)
+              + .4 * Math.sin(u * 7 - v * 8)
+              + .16 * Math.sin(u * 19 + v * 13);
+
+            let value = .5 + noise * .3;
+
+            if (pattern === "band") {
+              value = .5 + .32 * Math.sin(v * 27 + noise * .7)
+                + .12 * Math.sin(v * 63);
+            } else if (pattern === "cloud") {
+              value = .5 + .23 * Math.sin(v * 16 + noise * 1.7);
+            } else if (pattern === "earth") {
+              value = Math.abs(v) > 1.3 ? 1 : noise > .25 ? .6 + noise * .2 : .01;
+            }
+
+            const grain = Math.sin(u * 83 + v * 91) * Math.cos(u * 113 - v * 67);
+            value = T.MathUtils.clamp(value + grain * .035, 0, 1);
+            const index = value < .5 ? 0 : 1;
+            const mix = value * 2 - index;
+            const pixel = (y * w + x) * 4;
+
+            for (let c = 0; c < 3; c++) {
+              image.data[pixel + c] = T.MathUtils.lerp(
+                colors[index][c], colors[index + 1][c], mix
+              );
+            }
+            image.data[pixel + 3] = 255;
+          }
+        }
+
+        ctx.putImageData(image, 0, 0);
+        if (pattern === "earth") {
+          ctx.fillStyle = "#e3ecf4";
+          ctx.fillRect(0, 0, w, 13);
+          ctx.fillRect(0, h - 13, w, 13);
+        }
+        const texture = new T.CanvasTexture(canvas);
+        texture.colorSpace = T.SRGBColorSpace;
+        return texture;
+      }
+
+      const sun = new T.Mesh(sphere, new T.MeshBasicMaterial({
+        map: surface(["#ec691d", "#ffb52b", "#fff4ab"], "rock")
+      }));
+      sun.scale.setScalar(1.04);
+      scene.add(sun);
+
+      const glowCanvas = document.createElement("canvas");
+      glowCanvas.width = glowCanvas.height = 128;
+      const ctx = glowCanvas.getContext("2d");
+      const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+      gradient.addColorStop(0, "rgba(255, 227, 154, 1)");
+      gradient.addColorStop(.28, "rgba(255, 184, 77, .8)");
+      gradient.addColorStop(.55, "rgba(255, 127, 36, .22)");
+      gradient.addColorStop(1, "rgba(255, 127, 36, 0)");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 128, 128);
+
+      const glow = new T.Sprite(new T.SpriteMaterial({
+        map: new T.CanvasTexture(glowCanvas),
+        blending: T.AdditiveBlending,
+        depthWrite: false
+      }));
+      glow.scale.set(6.5, 6.5, 1);
+      scene.add(glow);
+
+      function pointField(count, sample, color, size) {
+        const positions = [];
+        for (let i = 0; i < count; i++) positions.push(...sample());
+
+        const geometry = new T.BufferGeometry();
+        geometry.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+        return new T.Points(geometry, new T.PointsMaterial({
+          color, size, sizeAttenuation: false
+        }));
+      }
+
+      scene.add(pointField(2100, () => {
+        const angle = Math.random() * TAU;
+        const y = Math.random() * 2 - 1;
+        const radius = 95 + Math.random() * 30;
+        const horizontal = radius * Math.sqrt(1 - y * y);
+        return [horizontal * Math.cos(angle), radius * y, horizontal * Math.sin(angle)];
+      }, 0x858092, 1.1));
+
+      const asteroidBelt = pointField(1200, () => {
+        const angle = Math.random() * TAU;
+        const radius = 5.9 + Math.random() * .97;
+        return [
+          Math.cos(angle) * radius,
+          (Math.random() - .5) * .27,
+          Math.sin(angle) * radius
+        ];
+      }, 0x8f796a, 1.2);
+      scene.add(asteroidBelt);
+
+      const orbitMaterial = new T.LineBasicMaterial({
+        color: 0x98939c, transparent: true, opacity: .28
+      });
+
+      let picked = null;
+      let following = false;
+
+      const worlds = planets.map(data => {
+        const [name, radius, size, speed, angle, colors, pattern,
+          distance, period, description] = data;
+
+        const orbit = Array.from({ length: 160 }, (_, i) => {
+          const a = i / 160 * TAU;
+          return new T.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius);
+        });
+        scene.add(new T.LineLoop(new T.BufferGeometry().setFromPoints(orbit), orbitMaterial));
+
+        const group = new T.Group();
+        const globe = new T.Mesh(sphere, new T.MeshStandardMaterial({
+          map: surface(colors, pattern), roughness: 1
+        }));
+        group.scale.setScalar(size);
+        group.add(globe);
+        scene.add(group);
+
+        if (name === "Saturn") {
+          group.rotation.z = -.45;
+          for (const [inner, outer, color] of [
+            [1.22, 1.42, 0x8f795c],
+            [1.44, 1.67, 0xdbc39c],
+            [1.73, 1.95, 0xc1a780]
+          ]) {
+            const ring = new T.Mesh(
+              new T.RingGeometry(inner, outer, 112),
+              new T.MeshStandardMaterial({ color, side: T.DoubleSide })
+            );
+            ring.rotation.x = Math.PI / 2;
+            group.add(ring);
+          }
+        }
+
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = name;
+        label.setAttribute("aria-hidden", "true");
+        space.append(label);
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name;
+        button.setAttribute("aria-pressed", "false");
+        $("planets").append(button);
+
+        const world = {
+          name, radius, size, speed, angle, distance, period,
+          description, group, globe, label, button
+        };
+        globe.userData.world = world;
+        button.addEventListener("click", () => select(world));
+        return world;
+      });
+
+      const globes = worlds.map(world => world.globe);
+      let yaw = .3;
+      let pitch = .82;
+      let zoom = 1;
+      let paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      function select(world) {
+        picked = world;
+        following = false;
+        zoom = 1;
+        $("details").hidden = !world;
+        $("follow").textContent = "Follow planet";
+        $("follow").setAttribute("aria-pressed", "false");
+
+        for (const item of worlds) {
+          item.button.setAttribute("aria-pressed", String(item === world));
+        }
+
+        if (world) {
+          $("name").textContent = world.name;
+          $("description").textContent = world.description;
+          $("distance").textContent = world.distance;
+          $("period").textContent = world.period;
+        }
+      }
+
+      function tilt(dx, dy) {
+        yaw -= dx;
+        pitch = T.MathUtils.clamp(pitch + dy, .15, 1.48);
+      }
+
+      let gesture = null;
+
+      space.addEventListener("pointerdown", event => {
+        if (gesture || event.button !== 0) return;
+        gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, travel: 0 };
+        space.setPointerCapture(event.pointerId);
+      });
+
+      space.addEventListener("pointermove", event => {
+        if (gesture?.id !== event.pointerId) return;
+        const dx = event.clientX - gesture.x;
+        const dy = event.clientY - gesture.y;
+        gesture.travel += Math.hypot(dx, dy);
+        gesture.x = event.clientX;
+        gesture.y = event.clientY;
+        if (gesture.travel > 5) tilt(dx * .008, dy * .008);
+      });
+
+      space.addEventListener("pointerup", event => {
+        if (gesture?.id !== event.pointerId) return;
+        const wasClick = gesture.travel <= 5;
+        gesture = null;
+        if (!wasClick) return;
+
+        const rect = space.getBoundingClientRect();
+        pointer.set(
+          (event.clientX - rect.left) / rect.width * 2 - 1,
+          1 - (event.clientY - rect.top) / rect.height * 2
+        );
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObjects(globes)[0];
+        if (hit) {
+  select(hit.object.userData.world);
+  following = true;
+  $("follow").setAttribute("aria-pressed", "true");
+  $("follow").textContent = "Stop following";
+}
+      });
+
+      space.addEventListener("lostpointercapture", event => {
+        if (gesture?.id === event.pointerId) gesture = null;
+      });
+
+      space.addEventListener("wheel", event => {
+        if (event.ctrlKey || event.deltaY === 0) return;
+        event.preventDefault();
+        zoom = T.MathUtils.clamp(zoom * (event.deltaY < 0 ? .9 : 1.11), .6, 2.5);
+      }, { passive: false });
+
+      space.addEventListener("keydown", event => {
+        switch (event.key) {
+          case "ArrowLeft": tilt(-.1, 0); break;
+          case "ArrowRight": tilt(.1, 0); break;
+          case "ArrowUp": tilt(0, .1); break;
+          case "ArrowDown": tilt(0, -.1); break;
+          case "+": case "=": zoom = Math.max(.6, zoom * .9); break;
+          case "-": zoom = Math.min(2.5, zoom * 1.11); break;
+          default: return;
+        }
+        event.preventDefault();
+      });
+
+      $("close").onclick = () => select(null);
+      $("reset").onclick = () => {
+        select(null);
+        yaw = .3;
+        pitch = .82;
+      };
+
+      $("follow").onclick = () => {
+        following = !following;
+        zoom = 1;
+        $("follow").setAttribute("aria-pressed", String(following));
+        $("follow").textContent = following ? "Stop following" : "Follow planet";
+      };
+
+      const pauseButton = $("pause");
+      const updatePause = () => {
+        pauseButton.textContent = paused ? "Play" : "Pause";
+      };
+
+      pauseButton.onclick = () => {
+        paused = !paused;
+        updatePause();
+      };
+      updatePause();
+
+      let rate = 1;
+      $("speed").oninput = event => {
+        rate = Number(event.target.value);
+        $("speed-value").textContent = rate.toFixed(1) + "×";
+      };
+
+      function resize() {
+        const width = space.clientWidth;
+        const height = space.clientHeight;
+        if (!width || !height) return;
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        renderer.setSize(width, height);
+      }
+
+      let previousTime = performance.now();
+      const zoomDuration = 2.4; // Seconds. Increase to 3.5 for a slower glide.
+const cameraTarget = new T.Vector3();
+const startTarget = new T.Vector3();
+
+let cameraDistance = null;
+let startDistance = 0;
+let cameraWorld = null;
+let transitionTime = zoomDuration;
+
+      renderer.setAnimationLoop(time => {
+        const elapsed = Math.max(0, Math.min(.05, (time - previousTime) / 1000));
+        previousTime = time;
+        const step = paused ? 0 : elapsed * rate;
+        sun.rotation.y += step * .12;
+        asteroidBelt.rotation.y -= step * .05;
+
+        for (const world of worlds) {
+          world.angle += step * world.speed;
+          world.globe.rotation.y += step * .55;
+          world.group.position.set(
+            Math.cos(world.angle) * world.radius,
+            0,
+            Math.sin(world.angle) * world.radius
+          );
+        }
+
+        const nextWorld = following ? picked : null;
+const destination = nextWorld ? nextWorld.group.position : origin;
+
+const base = nextWorld
+  ? Math.max(1.7, nextWorld.size * (nextWorld.name === "Saturn" ? 9 : 5))
+  : 44;
+const desiredDistance = base * zoom * Math.max(1, 1 / camera.aspect);
+
+if (cameraDistance === null) {
+  cameraDistance = desiredDistance;
+}
+
+if (nextWorld !== cameraWorld) {
+  cameraWorld = nextWorld;
+  startTarget.copy(cameraTarget);
+  startDistance = cameraDistance;
+  transitionTime = 0;
+}
+
+transitionTime = Math.min(transitionTime + elapsed, zoomDuration);
+const progress = transitionTime / zoomDuration;
+const eased = progress * progress * (3 - 2 * progress);
+
+cameraTarget.lerpVectors(startTarget, destination, eased);
+
+if (progress < 1) {
+  cameraDistance = T.MathUtils.lerp(startDistance, desiredDistance, eased);
+} else {
+  // Smooth out scroll zoom too.
+  const response = 1 - Math.exp(-8 * elapsed);
+  cameraDistance = T.MathUtils.lerp(cameraDistance, desiredDistance, response);
+}
+
+const horizontal = cameraDistance * Math.cos(pitch);
+camera.position.set(
+  cameraTarget.x + horizontal * Math.cos(yaw),
+  cameraTarget.y + cameraDistance * Math.sin(pitch),
+  cameraTarget.z + horizontal * Math.sin(yaw)
+);
+camera.lookAt(cameraTarget);
+        renderer.render(scene, camera);
+
+        for (const world of worlds) {
+          projected.copy(world.group.position);
+          projected.y += world.size * 1.3;
+          projected.project(camera);
+
+          world.label.hidden = Math.abs(projected.x) > .98
+            || Math.abs(projected.y) > .97
+            || Math.abs(projected.z) > 1;
+          world.label.style.transform =
+            `translate(${(projected.x + 1) * space.clientWidth / 2}px, ` +
+            `${(1 - projected.y) * space.clientHeight / 2}px) translate(-50%, -100%)`;
+        }
+      });
+
+      resize();
+      new ResizeObserver(resize).observe(space);
+      $("status").hidden = true;
+    }
+
+    start().catch(error => {
+      console.error(error);
+      $("status").hidden = false;
+      $("status").textContent =
+        "The 3D scene couldn't load. Check your internet connection and that your browser supports WebGL.";
+    });
+  </script>
+</body>
+</html>
